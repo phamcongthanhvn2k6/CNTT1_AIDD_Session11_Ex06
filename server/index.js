@@ -4,6 +4,7 @@ import {createServer} from 'node:http';
 import {extname, join, resolve, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {generateWeeklyDates} from '../src/date.js';
+import {cancelBookingScope} from './cancel-booking.js';
 import {db} from './db.js';
 
 const distDir = resolve(fileURLToPath(new URL('../dist', import.meta.url)));
@@ -198,33 +199,8 @@ createServer(async (request, response) => {
       .get(bookingId);
     if (!existing) return send(response, 404, {error: 'Không tìm thấy lịch đặt'});
 
-    const now = new Date();
-    const hasNotStarted = (booking) => new Date(`${booking.date}T${booking.startTime}:00`) > now;
-
-    let cancelledIds = [];
-    if (scope === 'following' && existing.seriesId) {
-      const candidates = db
-        .prepare("SELECT id, date, start_time AS startTime FROM bookings WHERE series_id = ? AND date >= ? AND status = 'booked' ORDER BY date ASC, id ASC")
-        .all(existing.seriesId, existing.date);
-      cancelledIds = candidates.filter(hasNotStarted).map((row) => row.id);
-      if (candidates.length > 0 && cancelledIds.length === 0) {
-        return send(response, 409, {error: 'Không thể hủy lịch đã bắt đầu hoặc đã qua'});
-      }
-      if (cancelledIds.length > 0) {
-        const placeholders = cancelledIds.map(() => '?').join(', ');
-        db.prepare(`UPDATE bookings SET status = 'cancelled' WHERE id IN (${placeholders})`).run(...cancelledIds);
-      }
-    } else {
-      if (existing.status === 'booked') {
-        if (!hasNotStarted(existing)) {
-          return send(response, 409, {error: 'Không thể hủy lịch đã bắt đầu hoặc đã qua'});
-        }
-        db.prepare("UPDATE bookings SET status = 'cancelled' WHERE id = ?").run(bookingId);
-        cancelledIds = [bookingId];
-      }
-    }
-
-    return send(response, 200, {ok: true, id: bookingId, status: 'cancelled', cancelledIds});
+    const result = cancelBookingScope(db, existing, scope);
+    return send(response, result.status, result.body);
   }
   if (url.pathname.startsWith('/api/')) {
     return send(response, 404, {error: 'Không tìm thấy'});
